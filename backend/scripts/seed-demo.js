@@ -12,7 +12,7 @@ const { hashPassword } = require("../src/utils/auth.utils.js");
 const DAY = 24 * 60 * 60 * 1000;
 const daysFromNow = (days, hour = 19) => {
   const date = new Date(Date.now() + days * DAY);
-  date.setUTCHours(hour - 5, 30, 0, 0); // hour is IST (UTC+5:30)
+  date.setUTCHours(hour - 6, 30, 0, 0); // hour is IST: hour:00 IST = (hour-6):30 UTC
   return date;
 };
 const randomPassword = () => `${crypto.randomBytes(9).toString("base64url")}9a!`;
