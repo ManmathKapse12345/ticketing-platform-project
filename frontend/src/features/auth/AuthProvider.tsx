@@ -27,7 +27,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // On first load, use the refresh cookie (if there is one) to restore the session
   useEffect(() => {
     setOnSessionExpired(clearSession);
-    refreshAccessToken().then(startSession).catch(clearSession);
+    // No session to restore: become a guest without clearing the cache. Clearing
+    // here dropped the guest's in-flight queries (e.g. the events list), which
+    // then stayed loading forever.
+    refreshAccessToken()
+      .then(startSession)
+      .catch(() => {
+        setAccessToken(null);
+        setStatus("guest");
+      });
   }, [startSession, clearSession]);
 
   const login = useCallback(
