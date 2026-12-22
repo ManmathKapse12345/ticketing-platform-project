@@ -21,6 +21,12 @@ const ORGANIZATION_NAME = "Pulse Live Events";
 const CUSTOMER_EMAIL = "demo.customer@example.com";
 const OWNER_EMAIL = "demo.organiser@example.com";
 const ADMIN_EMAIL = "demo.admin@example.com";
+const IDS = {
+  customer: "00000000-0000-4000-8000-0000000de001",
+  owner: "00000000-0000-4000-8000-0000000de002",
+  admin: "00000000-0000-4000-8000-0000000de003",
+  organization: "00000000-0000-4000-8000-0000000de010",
+};
 const EVENTS = [
   {
     title: "Sunburn Arena: Indie Night",
@@ -76,33 +82,27 @@ const EVENTS = [
   },
 ];
 
-// Anyone can register these emails on the live site, so an existing account is
-// only reused when it is already in the state this script gives it (checked by
-// `isOurs`); otherwise the run aborts rather than grant a stranger's account a role.
-// Reuse also logs out every session and clears pending email/reset tokens.
-const upsertUser = async (email, name, plainPassword, role, isOurs = async () => true) => {
+// Anyone can register the demo emails or org name on the live site before this
+// runs, so demo rows are identified by fixed IDs that the API never generates
+// (it always makes random UUIDs). A name or email held by any other ID aborts
+// the run instead of handing a stranger's account or org a role.
+// A re-run also logs out the account's sessions and clears pending tokens.
+const upsertUser = async (id, email, name, plainPassword, role) => {
   const password = await hashPassword(plainPassword);
-  const existing = await prisma.user.findUnique({ where: { email } });
-  if (!existing) {
-    return prisma.user.create({ data: { email, name, password, role, isVerified: true } });
-  }
-  if (existing.role !== role || !(await isOurs(existing))) {
-    throw new Error(`${email} exists but was not created by this script; refusing to reuse it`);
-  }
+  const data = {
+    email,
+    password,
+    role,
+    isVerified: true,
+    verifyToken: null,
+    verifyTokenExpires: null,
+    resetPasswordToken: null,
+    resetPasswordExpires: null,
+  };
   const [user] = await prisma.$transaction([
-    prisma.user.update({
-      where: { id: existing.id },
-      data: {
-        password,
-        isVerified: true,
-        verifyToken: null,
-        verifyTokenExpires: null,
-        resetPasswordToken: null,
-        resetPasswordExpires: null,
-      },
-    }),
+    prisma.user.upsert({ where: { id }, update: data, create: { id, name, ...data } }),
     prisma.refreshToken.updateMany({
-      where: { userId: existing.id, revoked: false },
+      where: { userId: id, revoked: false },
       data: { revoked: true, revokedAt: new Date() },
     }),
   ]);
@@ -115,36 +115,33 @@ const main = async () => {
   console.log(`Seeding demo data into ${host}`);
 
   const passwords = { customer: randomPassword(), owner: randomPassword(), admin: randomPassword() };
-  // The org name can be registered by anyone too: reuse it only if its sole
-  // member is the demo organiser as owner.
-  const existingOrg = await prisma.organization.findUnique({
+  const nameHolder = await prisma.organization.findUnique({
     where: { name: ORGANIZATION_NAME },
-    include: { members: { include: { user: { select: { email: true } } } } },
+    select: { id: true },
   });
-  const orgIsOurs =
-    !existingOrg ||
-    (existingOrg.members.length === 1 &&
-      existingOrg.members[0].role === "owner" &&
-      existingOrg.members[0].user.email === OWNER_EMAIL);
-  if (!orgIsOurs) {
-    throw new Error(`Organization "${ORGANIZATION_NAME}" exists with other members; refusing to reuse it`);
+  if (nameHolder && nameHolder.id !== IDS.organization) {
+    throw new Error(`Organization "${ORGANIZATION_NAME}" is registered by someone else; refusing to reuse it`);
+  }
+  // Check every email before writing anything, so an abort leaves no partial run.
+  for (const [id, email] of [[IDS.customer, CUSTOMER_EMAIL], [IDS.owner, OWNER_EMAIL], [IDS.admin, ADMIN_EMAIL]]) {
+    const holder = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    if (holder && holder.id !== id) throw new Error(`${email} is registered by someone else; refusing to reuse it`);
   }
 
-  await upsertUser(CUSTOMER_EMAIL, "Aarav Sharma", passwords.customer, "customer");
-  const owner = await upsertUser(OWNER_EMAIL, "Priya Nair", passwords.owner, "customer", (user) =>
-    Boolean(existingOrg && existingOrg.members[0].userId === user.id),
-  );
-  await upsertUser(ADMIN_EMAIL, "Platform Admin", passwords.admin, "platformAdmin");
+  await upsertUser(IDS.customer, CUSTOMER_EMAIL, "Aarav Sharma", passwords.customer, "customer");
+  const owner = await upsertUser(IDS.owner, OWNER_EMAIL, "Priya Nair", passwords.owner, "customer");
+  await upsertUser(IDS.admin, ADMIN_EMAIL, "Platform Admin", passwords.admin, "platformAdmin");
 
-  const organization =
-    existingOrg ??
-    (await prisma.organization.create({
-      data: {
-        name: ORGANIZATION_NAME,
-        primaryColor: "#7c3aed",
-        members: { create: { userId: owner.id, role: "owner" } },
-      },
-    }));
+  const organization = await prisma.organization.upsert({
+    where: { id: IDS.organization },
+    update: { name: ORGANIZATION_NAME },
+    create: { id: IDS.organization, name: ORGANIZATION_NAME, primaryColor: "#7c3aed" },
+  });
+  await prisma.organizationMember.upsert({
+    where: { organizationId_userId: { organizationId: organization.id, userId: owner.id } },
+    update: { role: "owner" },
+    create: { organizationId: organization.id, userId: owner.id, role: "owner" },
+  });
 
   for (const spec of EVENTS) {
     const eventData = {
