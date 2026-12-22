@@ -137,11 +137,19 @@ const main = async () => {
     update: { name: ORGANIZATION_NAME },
     create: { id: IDS.organization, name: ORGANIZATION_NAME, primaryColor: "#7c3aed" },
   });
-  await prisma.organizationMember.upsert({
-    where: { organizationId_userId: { organizationId: organization.id, userId: owner.id } },
-    update: { role: "owner" },
-    create: { organizationId: organization.id, userId: owner.id, role: "owner" },
-  });
+  // Reset access to a known state: the demo organiser is the only member and no
+  // invites are outstanding, whatever was added while the passwords were in use.
+  await prisma.$transaction([
+    prisma.organizationMember.deleteMany({
+      where: { organizationId: organization.id, userId: { not: owner.id } },
+    }),
+    prisma.invite.deleteMany({ where: { organizationId: organization.id } }),
+    prisma.organizationMember.upsert({
+      where: { organizationId_userId: { organizationId: organization.id, userId: owner.id } },
+      update: { role: "owner" },
+      create: { organizationId: organization.id, userId: owner.id, role: "owner" },
+    }),
+  ]);
 
   for (const spec of EVENTS) {
     const eventData = {
