@@ -57,10 +57,10 @@ services:
     healthCheckPath: /health
     envVars:
       - fromGroup: ticketing-shared
+      # Neon Postgres (direct, unpooled URL), set in the dashboard. Render's free
+      # Postgres is deleted after 30 days, which took the site down once.
       - key: DATABASE_URL
-        fromDatabase:
-          name: ticketing-db
-          property: connectionString
+        sync: false
       - key: JOB_QUEUE_DISABLED
         value: "true" # no worker/Redis on the free plan; remove when adding them
 
@@ -82,11 +82,6 @@ services:
         source: /*
         destination: /index.html
 
-databases:
-  - name: ticketing-db
-    plan: free
-    databaseName: ticketing
-
 # ---------------------------------------------------------------------------
 # Paid add-on: emailed ticket PDFs. Move these two blocks under `services:`,
 # give the API a REDIS_URL from ticketing-redis, and delete JOB_QUEUE_DISABLED.
@@ -100,9 +95,7 @@ databases:
 #   envVars:
 #     - fromGroup: ticketing-shared
 #     - key: DATABASE_URL
-#       fromDatabase:
-#         name: ticketing-db
-#         property: connectionString
+#       sync: false
 #     - key: REDIS_URL
 #       fromService:
 #         type: keyvalue
