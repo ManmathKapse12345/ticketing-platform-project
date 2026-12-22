@@ -18,6 +18,9 @@ const daysFromNow = (days, hour = 19) => {
 const randomPassword = () => `${crypto.randomBytes(9).toString("base64url")}9a!`;
 
 const ORGANIZATION_NAME = "Pulse Live Events";
+const CUSTOMER_EMAIL = "demo.customer@example.com";
+const OWNER_EMAIL = "demo.organiser@example.com";
+const ADMIN_EMAIL = "demo.admin@example.com";
 const EVENTS = [
   {
     title: "Sunburn Arena: Indie Night",
@@ -73,13 +76,37 @@ const EVENTS = [
   },
 ];
 
-const upsertUser = async (email, name, plainPassword, role = "customer") => {
+// Anyone can register these emails on the live site, so an existing account is
+// only reused when it is already in the state this script gives it (checked by
+// `isOurs`); otherwise the run aborts rather than grant a stranger's account a role.
+// Reuse also logs out every session and clears pending email/reset tokens.
+const upsertUser = async (email, name, plainPassword, role, isOurs = async () => true) => {
   const password = await hashPassword(plainPassword);
-  return prisma.user.upsert({
-    where: { email },
-    update: { password, role, isVerified: true },
-    create: { email, name, password, role, isVerified: true },
-  });
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (!existing) {
+    return prisma.user.create({ data: { email, name, password, role, isVerified: true } });
+  }
+  if (existing.role !== role || !(await isOurs(existing))) {
+    throw new Error(`${email} exists but was not created by this script; refusing to reuse it`);
+  }
+  const [user] = await prisma.$transaction([
+    prisma.user.update({
+      where: { id: existing.id },
+      data: {
+        password,
+        isVerified: true,
+        verifyToken: null,
+        verifyTokenExpires: null,
+        resetPasswordToken: null,
+        resetPasswordExpires: null,
+      },
+    }),
+    prisma.refreshToken.updateMany({
+      where: { userId: existing.id, revoked: false },
+      data: { revoked: true, revokedAt: new Date() },
+    }),
+  ]);
+  return user;
 };
 
 const main = async () => {
@@ -88,20 +115,36 @@ const main = async () => {
   console.log(`Seeding demo data into ${host}`);
 
   const passwords = { customer: randomPassword(), owner: randomPassword(), admin: randomPassword() };
-  await upsertUser("demo.customer@example.com", "Aarav Sharma", passwords.customer);
-  const owner = await upsertUser("demo.organiser@example.com", "Priya Nair", passwords.owner);
-  await upsertUser("demo.admin@example.com", "Platform Admin", passwords.admin, "platformAdmin");
-
-  const organization = await prisma.organization.upsert({
+  // The org name can be registered by anyone too: reuse it only if its sole
+  // member is the demo organiser as owner.
+  const existingOrg = await prisma.organization.findUnique({
     where: { name: ORGANIZATION_NAME },
-    update: {},
-    create: { name: ORGANIZATION_NAME, primaryColor: "#7c3aed" },
+    include: { members: { include: { user: { select: { email: true } } } } },
   });
-  await prisma.organizationMember.upsert({
-    where: { organizationId_userId: { organizationId: organization.id, userId: owner.id } },
-    update: { role: "owner" },
-    create: { organizationId: organization.id, userId: owner.id, role: "owner" },
-  });
+  const orgIsOurs =
+    !existingOrg ||
+    (existingOrg.members.length === 1 &&
+      existingOrg.members[0].role === "owner" &&
+      existingOrg.members[0].user.email === OWNER_EMAIL);
+  if (!orgIsOurs) {
+    throw new Error(`Organization "${ORGANIZATION_NAME}" exists with other members; refusing to reuse it`);
+  }
+
+  await upsertUser(CUSTOMER_EMAIL, "Aarav Sharma", passwords.customer, "customer");
+  const owner = await upsertUser(OWNER_EMAIL, "Priya Nair", passwords.owner, "customer", (user) =>
+    Boolean(existingOrg && existingOrg.members[0].userId === user.id),
+  );
+  await upsertUser(ADMIN_EMAIL, "Platform Admin", passwords.admin, "platformAdmin");
+
+  const organization =
+    existingOrg ??
+    (await prisma.organization.create({
+      data: {
+        name: ORGANIZATION_NAME,
+        primaryColor: "#7c3aed",
+        members: { create: { userId: owner.id, role: "owner" } },
+      },
+    }));
 
   for (const spec of EVENTS) {
     const eventData = {
@@ -142,9 +185,9 @@ const main = async () => {
   }
 
   console.log("\nDemo logins (new passwords every run; save them now):\n");
-  console.log(`  Customer  : demo.customer@example.com  / ${passwords.customer}`);
-  console.log(`  Organiser : demo.organiser@example.com / ${passwords.owner}`);
-  console.log(`  Admin     : demo.admin@example.com     / ${passwords.admin}\n`);
+  console.log(`  Customer  : ${CUSTOMER_EMAIL}  / ${passwords.customer}`);
+  console.log(`  Organiser : ${OWNER_EMAIL} / ${passwords.owner}`);
+  console.log(`  Admin     : ${ADMIN_EMAIL}     / ${passwords.admin}\n`);
 };
 
 main()
